@@ -385,7 +385,9 @@ def pen_panels(start: date, end: date, change: date | None = None, band=(), line
                 bx = x(first_sh)
                 out.append(f'<line x1="{bx:.1f}" x2="{bx:.1f}" y1="{y0:.1f}" y2="{y(0):.1f}" '
                            f'stroke="var(--line)" stroke-dasharray="2 3"/>')
-                if not (change and abs((change - first_sh).days) < 10):
+                # The label ends at the seam and runs left from it (about 140px of text): with the seam close to the
+                # y-axis it would run over the axis' numbers, so there the warm area and the dashed line say it alone.
+                if bx - pad_l >= 150 and not (change and abs((change - first_sh).days) < 10):
                     out.append(f'<text x="{bx - 5:.1f}" y="{y0 + 11:.1f}" font-size="10.5" '
                                f'text-anchor="end">Total DM only before {_fmt_date(first_sh)}</text>')
             base = {d: 0.0 for d, _, _ in stack}

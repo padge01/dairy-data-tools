@@ -139,7 +139,10 @@ EVENTS: dict[str, tuple[str, str, str]] = {
     "HOSP": ("to_hospital", "procedure", "Hospitalised"),
     "WELL": ("recovered", "procedure", "Recovered, released"),
     "WELLOUT": ("recovered", "procedure", "Recovered, released from hospital"),
-    "HOOF": ("hoof_trim", "procedure", "Hoof trimmed"),
+    # HOOF is a routine trim on most farms, so it is not counted as a lameness case here. Some farms enter lameness
+    # cases under it (remark SOLULCER, WARTS...): the farm's own event_map.csv overrides this line, for the whole code
+    # (HOOF,lameness,health) or by remark_pattern for the cases only.
+    "HOOF": ("hoof_trim", "procedure", "Hoof trimmed (on some farms a lameness case: map it in event_map.csv)"),
     "HOOFTRM": ("hoof_trim", "procedure", "Hoof trimmed"),
     "FOOTBATH": ("footbath", "procedure", "Footbath (a procedure, not a lameness case)"),
     "CHECK": ("check", "observation", "Checked"),

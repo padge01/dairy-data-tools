@@ -31,6 +31,14 @@ from .models import Cow, Event, Lactation, records_to_dicts, to_pandas, to_polar
 from .stats import quantile
 
 
+def calved_without_lact(cow) -> bool:
+    """Has she calved, told without a lactation number: a fresh date, days in milk above 0 (ours, or DairyComp's own
+    DIM), or a FRESH or DRY status. A heifer has none of these, whatever her breeding status."""
+    repro = (cow.get("repro_status") or "").strip().upper()
+    return bool(cow.get("fresh_date") or (cow.get("days_in_milk") or 0) > 0 or (cow.get("dc_days_in_milk") or 0) > 0
+                or repro in ("FRESH", "DRY"))
+
+
 @dataclass
 class Herd:
     folder: str
@@ -167,14 +175,12 @@ class Herd:
             if repro == "DRY" or cow.get("is_dry"):
                 return "dry"
             return "milking" if cow.get("days_in_milk") is not None else "unknown"
-        # Export omitted LACT: infer adult status from RPRO / dry date / positive DIM when present.
+        # No LACT in the export: she is a cow only on evidence that she has calved (a fresh date, days in milk above 0,
+        # or a FRESH or DRY status). BRED, PREG, OPEN, OK/OPEN and NO BRED are a bred or open heifer's status too, so on
+        # their own they say nothing: such an animal with no days in milk stays a heifer.
         if repro == "DRY" or cow.get("is_dry"):
             return "dry"
-        if repro in ("HEIFER", "CALF"):
-            return "heifer"
-        if repro in ("FRESH", "OPEN", "OK/OPEN", "BRED", "PREG", "NO BRED") or (cow.get("days_in_milk") or 0) > 0 or cow.get("fresh_date"):
-            return "milking"
-        return "heifer"
+        return "milking" if calved_without_lact(cow) else "heifer"
 
     def in_herd(self) -> list[Cow]:
         return [c for c in self.cows if not c.get("left_date")]
@@ -552,7 +558,10 @@ def load(folder: str | Path, as_of: date | None = None) -> Herd:
             c["days_in_milk"] = (dry - fresh).days
         else:
             c["days_in_milk"] = max(0, (herd.as_of - fresh).days)
-    no_fresh = [c for c in cows_dicts if not c.get("fresh_date") and not c["left_date"] and (c.get("lactation") or 0) >= 1]
+    # Calved cows with no fresh date: by lactation number, or, where the export has no LACT either, by DairyComp's
+    # own DIM above 0 or a FRESH or DRY status (never by a breeding status alone: bred heifers have those too).
+    no_fresh = [c for c in cows_dicts if not c.get("fresh_date") and not c["left_date"]
+                and (c["lactation"] >= 1 if c.get("lactation") is not None else calved_without_lact(c))]
     for c in no_fresh:   # no fresh date exported: DairyComp's own figure, when there is one, is all there is
         if c.get("dc_days_in_milk") is not None:
             c["days_in_milk"] = c["dc_days_in_milk"]
@@ -561,6 +570,14 @@ def load(folder: str | Path, as_of: date | None = None) -> Herd:
         herd.problems.append(f"{len(no_fresh)} calved cows have no fresh date (FDAT) in the export: "
                              + (f"{with_dim} use DairyComp's own days in milk, " if with_dim else "")
                              + f"{len(no_fresh) - with_dim} can't be counted as milking or dry. Add FDAT to the cow report.")
+    no_lact = [c for c in cows_dicts if c.get("lactation") is None and not c["left_date"]]
+    if no_lact:
+        calved = sum(1 for c in no_lact if c["is_dry"] or calved_without_lact(c))
+        herd.problems.append(f"{len(no_lact)} animals have no lactation number (LACT) in the cow report: "
+                             + (f"the {calved} with a fresh date, days in milk or a FRESH or DRY status count as cows, "
+                                f"the other {len(no_lact) - calved} as heifers" if calved else
+                                "none has a fresh date, days in milk or a FRESH or DRY status, so they count as heifers")
+                             + ". Add LACT to the cow report.")
     shifts = sorted(c["dc_days_in_milk"] - c["days_in_milk"] for c in cows_dicts
                     if c.get("dc_days_in_milk") is not None and c.get("days_in_milk") is not None and not c["is_dry"])
     if shifts and shifts[len(shifts) // 2] > 7:
@@ -572,6 +589,22 @@ def load(folder: str | Path, as_of: date | None = None) -> Herd:
     herd.events = [Event.from_mapping(e) for e in events_dicts]
     herd.lactations = build_lactations(herd.cows, herd.events, herd.events_from)
     herd.build_indexes()
+
+    # With no fresh dates, the one check on the cow report's own day is each cow's events: an event's date less its
+    # DIM is her calving, and DairyComp's DIM in the cow report counts from it to the day that report was made.
+    ahead = []
+    for c in no_fresh:
+        rows = [l for l in herd.lactations_by_animal.get(c["animal_id"], ())
+                if l["fresh_date"] <= herd.as_of and l["start_source"] != "cow list"
+                and c.get("lactation") in (None, l.get("lactation"))]
+        if rows and c.get("dc_days_in_milk") is not None and (c.get("repro_status") or "").strip().upper() != "DRY":
+            ahead.append(c["dc_days_in_milk"] - (herd.as_of - max(l["fresh_date"] for l in rows)).days)
+    ahead.sort()
+    if ahead and ahead[len(ahead) // 2] > 7:
+        herd.problems.append(f"DairyComp's days in milk run {ahead[len(ahead) // 2]} days past the herd's last event "
+                             f"({herd.as_of}), by the days in milk on {len(ahead)} cows' own events: the cow report "
+                             "was made after the events export ends. With no fresh dates (FDAT) days in milk stay "
+                             "DairyComp's own. Export the events to the same day as the cow report.")
 
     orphans = {e.animal_id for e in herd.events} - set(herd.cow_by_animal)
     if orphans and herd.cows:

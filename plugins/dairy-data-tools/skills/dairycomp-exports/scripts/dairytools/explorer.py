@@ -116,7 +116,9 @@ def pen_card(herd: Herd, pen, days: int = 30) -> dict:
             moved_in.add(e["animal_id"])
         elif std == "calving":
             fresh_in.add(e["animal_id"])
-    groups = Counter("Heifer" if herd.status(c) == "heifer" else _lact_group(c) for c in cows)
+    # A cow with no lactation number (an export without LACT) is in no lactation group: she is not a heifer.
+    groups = Counter("Heifer" if herd.status(c) == "heifer" else _lact_group(c) for c in cows
+                     if herd.status(c) == "heifer" or c.get("lactation"))
     return {"pen": pen, "as_of": herd.as_of.isoformat(), "days": days, "summary": _pen_row(herd, cows, pen),
             "test": _test(milking, herd.milk_words),
             "lactation": [{"lactation": g, "cows": groups[g]} for g in ("Heifer", "1", "2", "3+") if groups[g]],

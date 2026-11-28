@@ -583,3 +583,324 @@ def test_the_sample_herds_cards_scroll_expand_and_run_no_script():
     assert all(f">{m['month']}<" in latest for m in months[-6:])
     for page in slides:      # a projector slide stays plain: nothing folded away
         assert "<details" not in page
+
+
+# --- 0.3.1: the code runs on every Python the package allows ----------------------------------------------------------
+
+def _f_string_slips(path: Path) -> list[str]:
+    """What Python 3.10 and 3.11 refuse inside an f-string's {expression} and 3.12 allows: a backslash, a quote of the
+    kind the string itself is written in, a comment or a line break. Read with 3.12's tokenizer."""
+    import tokenize
+    slips, quotes = [], []
+    with open(path, "rb") as fh:
+        for tok in tokenize.tokenize(fh.readline):
+            if tok.type == tokenize.FSTRING_START:
+                if any(q in tok.string for q in quotes):
+                    slips.append(f"{path.name}:{tok.start[0]} reuses its f-string's quote")
+                quotes.append(tok.string.lstrip("rRbBfFuU"))
+            elif tok.type == tokenize.FSTRING_END:
+                quotes.pop()
+            elif quotes and tok.type != tokenize.FSTRING_MIDDLE:
+                if BS in tok.string:
+                    slips.append(f"{path.name}:{tok.start[0]} has a backslash in an f-string expression")
+                if tok.type == tokenize.STRING and any(q in tok.string for q in quotes):
+                    slips.append(f"{path.name}:{tok.start[0]} reuses its f-string's quote")
+                if tok.type in (tokenize.NL, tokenize.COMMENT) and len(quotes[-1]) == 1:
+                    slips.append(f"{path.name}:{tok.start[0]} breaks a line in an f-string expression")
+    return slips
+
+
+def test_the_code_runs_on_python_3_10_and_3_11(tmp_path):
+    """0.3.0's cow card had a backslash inside an f-string expression: a syntax error before Python 3.12, so the whole
+    package failed to import there. The package says Python 3.10 or later."""
+    import tokenize
+    files = sorted((ROOT / "tools").glob("*.py")) + sorted((ROOT / "tools" / "dairytools").glob("*.py"))
+    assert len(files) > 20
+    for f in files:
+        compile(f.read_text(encoding="utf-8"), str(f), "exec")       # on the Python running the tests
+    if not hasattr(tokenize, "FSTRING_START"):                       # 3.10 and 3.11: compiling was the check
+        return
+    for f in files:
+        assert not _f_string_slips(f), _f_string_slips(f)
+    bad = tmp_path / "bad.py"                                        # the check sees what 0.3.0 had
+    bad.write_text("bits = []\nhead = f\"{'<span class=" + BS + "\"k" + BS + "\">' + ''.join(bits) + '</span>' if bits else ''}\"\n",
+                   encoding="utf-8")
+    assert "backslash" in " ".join(_f_string_slips(bad))
+    bad.write_text("d = {'a': 1}\nx = f'{d['a']}'\n", encoding="utf-8")
+    assert "quote" in " ".join(_f_string_slips(bad))
+
+
+# --- 0.3.1: an export with no LACT ----------------------------------------------------------------------------------
+
+# The commercial herds' cow report: no LACT, no FDAT, no BDAT; DairyComp's own DIM (0 for a heifer) and RPRO.
+NO_LACT_COWS = """ID,PEN,DIM,RPRO,DMLK1,
+    1,       5,     120,    BRED,    80.0,
+    2,       5,       0,   FRESH,     0.0,
+    3,       9,     300,     DRY,     0.0,
+    4,      20,       0,    BRED,     0.0,
+    5,      20,       0,    PREG,     0.0,
+    6,      20,       0,  HEIFER,     0.0,
+    7,       5,      45, OK/OPEN,    90.0,
+    8,      20,       0, OK/OPEN,     0.0,
+    9,      20,       0, NO BRED,     0.0,
+   10,       5,     200,    PREG,    70.0,
+   11,      20,       0,    OPEN,     0.0,
+"""
+NO_LACT_EVENTS = """ID,LACT,Event,DIM,Date,Remark,R,T,B,Protocols,Technician
+1,2,MAST,30,07/03/26,LF,,,,,
+1,2,MOVE,30,07/03/26,F005T006,,,,,
+1,2,BRED,62,08/04/26,7HO12345,,,,,
+1,2,BRED,90,09/01/26,7HO12345,,,,,
+1,2,BRED,110,09/21/26,7HO12345,,,,,
+4,0,BRED,,09/20/26,7HO12345,,,,,
+10,3,MOVE,200,10/01/26,F005T006,,,,,
+"""
+
+
+def test_without_lact_a_bred_heifer_stays_a_heifer(tmp_path):
+    """0.3.0 called every animal with a BRED, PREG, OPEN, OK/OPEN or NO BRED status milking when the export had no
+    LACT: on two commercial herds, thousands of bred heifers. A cow is told by calving evidence only."""
+    from dairytools import explorer
+    from dairytools.herd import Herd
+    write(tmp_path, "cows.csv", NO_LACT_COWS)
+    write(tmp_path, "events.csv", NO_LACT_EVENTS)
+    herd = load(tmp_path)
+    assert herd.as_of == date(2026, 10, 1)
+    status = {c["cow_id"]: herd.status(c) for c in herd.cows}
+    assert status == {"1": "milking", "2": "milking", "3": "dry", "4": "heifer", "5": "heifer", "6": "heifer",
+                      "7": "milking", "8": "heifer", "9": "heifer", "10": "milking", "11": "heifer"}
+    # Days in milk: DairyComp's own figure for the calved cows (a fresh cow's 0 too), none for a heifer.
+    dim = {c["cow_id"]: c["days_in_milk"] for c in herd.cows}
+    assert dim == {"1": 120, "2": 0, "3": 300, "4": None, "5": None, "6": None, "7": 45, "8": None, "9": None,
+                   "10": 200, "11": None}
+    assert any("5 calved cows have no fresh date" in p and "5 use DairyComp's own days in milk" in p
+               for p in herd.problems)
+    assert any(p.startswith("11 animals have no lactation number (LACT)") and "the 5 with" in p
+               and "the other 6 as heifers" in p for p in herd.problems)
+    assert not any("days past the herd's last event" in p for p in herd.problems)     # cow report and events agree
+    summary = explorer.herd_summary(herd)
+    assert (summary["milking"], summary["dry"], summary["heifers"]) == (4, 1, 6)
+    # A pen of cows with no lactation number has no lactation groups: they aren't shown as heifers.
+    assert explorer.pen_card(herd, "5")["lactation"] == []
+    assert explorer.pen_card(herd, "20")["lactation"] == [{"lactation": "Heifer", "cows": 6}]
+    # The rule itself, on bare records.
+    rule = Herd(folder="none").status
+    for repro in ("BRED", "PREG", "OPEN", "OK/OPEN", "NO BRED", "HEIFER", "", None):
+        assert rule({"repro_status": repro}) == "heifer", repro
+        assert rule({"repro_status": repro, "days_in_milk": 0}) == "heifer", repro
+        assert rule({"repro_status": repro, "dc_days_in_milk": 0}) == "heifer", repro
+        assert rule({"repro_status": repro, "days_in_milk": 12}) == "milking", repro
+        assert rule({"repro_status": repro, "dc_days_in_milk": 12}) == "milking", repro
+        assert rule({"repro_status": repro, "fresh_date": date(2026, 9, 1)}) == "milking", repro
+    assert rule({"repro_status": "FRESH"}) == "milking" and rule({"repro_status": " fresh "}) == "milking"
+    assert rule({"repro_status": "DRY"}) == "dry" and rule({"repro_status": "PREG", "is_dry": True}) == "dry"
+    assert rule({"repro_status": "BRED", "days_in_milk": 50, "left_date": date(2026, 9, 1)}) == "left"
+    # A cow report made 24 days after the events end: her events' own DIM shows it, and the herd says so.
+    write(tmp_path, "cows.csv", NO_LACT_COWS.replace("     120,", "     144,").replace("     200,", "     224,"))
+    later = load(tmp_path)
+    assert any(p.startswith("DairyComp's days in milk run 24 days past the herd's last event (2026-10-01), by the "
+                            "days in milk on 2 cows' own events") for p in later.problems)
+    assert later.cows_by_id["1"][0]["days_in_milk"] == 144             # still DairyComp's own figure
+    # Heifers only: said plainly.
+    write(tmp_path, "cows.csv", "ID,PEN,DIM,RPRO,\n4,20,0,BRED,\n5,20,0,PREG,\n")
+    assert any(p.startswith("2 animals have no lactation number (LACT) in the cow report: none has a fresh date")
+               for p in load(tmp_path).problems)
+    # With a lactation number the old rule stands: 0 is a heifer whatever else, 1 or more is a cow.
+    assert rule({"lactation": 0, "repro_status": "FRESH", "days_in_milk": 12}) == "heifer"
+    assert rule({"lactation": 2, "repro_status": "BRED", "days_in_milk": 12}) == "milking"
+    assert rule({"lactation": 2, "repro_status": "BRED"}) == "unknown"
+    assert rule({"lactation": 2, "repro_status": "DRY"}) == "dry"
+
+
+def test_ok_open_counts_as_open():
+    from dairytools import explorer
+    cows = [{"repro_status": "OK/OPEN"}, {"repro_status": " ok/open "}, {"repro_status": "OPEN"},
+            {"repro_status": "BRED"}, {"repro_status": None}, {"repro_status": "ODD"}]
+    assert explorer.repro_split(cows) == [{"status": "Open", "cows": 3}, {"status": "Bred", "cows": 1},
+                                          {"status": "Not recorded", "cows": 1}, {"status": "ODD", "cows": 1}]
+    assert explorer.REPRO_LABELS["OK/OPEN"] == "Open"
+    assert [r["status"] for r in explorer.repro_split([{"repro_status": s} for s in explorer.REPRO_LABELS])] == \
+        ["Fresh", "Open", "Bred", "Pregnant", "Dry", "Do not breed"]      # Open once, in its place
+
+
+def test_commercial_exports_event_codes_are_known(tmp_path):
+    from dairytools import reference
+    assert reference.EVENTS["WELLOUT"][:2] == ("recovered", "procedure")
+    assert reference.EVENTS["HOOF"][:2] == ("hoof_trim", "procedure")       # a trim, not a lameness case...
+    assert reference.EVENTS["REMARK"][:2] == ("note", "observation")
+    assert reference.EVENTS["VAXED"][:2] == ("vaccination", "vaccination")
+    write(tmp_path, "cows.csv", COWS)
+    write(tmp_path, "events.csv", EVENTS + "7,03/01/21,3,WELLOUT,25,09/26/26,OUT,,,,,\n7,03/01/21,3,HOOF,26,09/27/26,"
+          "SOLULCER,,,,,\n7,03/01/21,3,HOOF,27,09/28/26,TRIM,,,,,\n7,03/01/21,3,REMARK,28,09/29/26,,,,,,\n"
+          "7,03/01/21,3,VAXED,29,09/30/26,,,,,,\n")
+    herd = load(tmp_path)
+    assert herd.unmapped_codes == {"KETONE": 1}
+    by_code = {e["dc_event"]: (e["std_event"], e["category"], e["mapped_by"]) for e in herd.events}
+    assert by_code["WELLOUT"] == ("recovered", "procedure", "reference") and by_code["VAXED"][0] == "vaccination"
+    assert by_code["REMARK"] == ("note", "observation", "reference") and by_code["HOOF"][0] == "hoof_trim"
+    # ...unless the farm enters its lameness cases under HOOF: its own event_map.csv says so, here by remark.
+    write(tmp_path, "event_map.csv", "dc_code,std_event,category,remark_pattern\nHOOF,lameness,health,ULCER|WART\n")
+    hoof = sorted((e["remark"], e["std_event"], e["category"], e["mapped_by"])
+                  for e in load(tmp_path).to_records("events", include_remarks=True) if e["dc_event"] == "HOOF")
+    assert hoof == [("SOLULCER", "lameness", "health", "farm map"), ("TRIM", "hoof_trim", "procedure", "reference")]
+
+
+# --- 0.3.1: the cow card's lactation line ---------------------------------------------------------------------------
+
+def _ev(day, std, category=None, code=None):
+    return {"event_date": day, "std_event": std, "category": category, "dc_event": code or std.upper()}
+
+
+def _marks(html):
+    """Each hover target on the lactation line: (left %, its words)."""
+    import re
+    return [(float(left), words) for left, words in
+            re.findall(r"<span class='mark-hit[^']*' tabindex='0' role='img' style='left:([\d.]+)%' aria-label='([^']*)'>", html)]
+
+
+def test_cow_strip_marks_group_count_and_scroll():
+    import re
+    from dairytools import cowcard
+    fresh, today = date(2026, 6, 1), date(2026, 10, 1)
+    steps = [("Calved", fresh, "past"), ("Today", today, "today")]
+    # Nothing to draw: no steps; and a bare calved-to-today line says so in words instead.
+    assert cowcard.strip([], today) == ""
+    assert cowcard.strip(steps, today, (), fresh) == \
+        "<div class='strip-empty'>Calved Jun 1 · no events recorded since calving</div>"
+    assert cowcard.strip(steps, today, [_ev(fresh, "calving", "lifecycle")], fresh).startswith("<div class='strip-empty'>")
+    assert cowcard.strip(steps[1:], today) == ""
+    # An events export that starts after she calved can't say she had no events: it says where it starts.
+    assert cowcard.strip(steps, today, (), fresh, events_from=date(2026, 9, 14)) == \
+        "<div class='strip-empty'>Calved Jun 1 · none of her events are in the export, which starts Sep 14, 2026</div>"
+    assert "no events recorded since calving" in cowcard.strip(steps, today, (), fresh, events_from=date(2026, 5, 1))
+    # Two events on one day are one mark, named for the more important one; three breedings read "Bred ×3" at the last.
+    events = [_ev(date(2026, 7, 1), "pen_move", "movement"), _ev(date(2026, 7, 1), "clinical_mastitis", "health"),
+              _ev(date(2026, 8, 1), "breeding", "repro"), _ev(date(2026, 8, 22), "breeding", "repro"),
+              _ev(date(2026, 9, 12), "breeding", "repro")]
+    html = cowcard.strip(steps, today, events, fresh)
+    marks = _marks(html)
+    assert len(marks) == 6 and html.count("class='mark-tip'") == 6        # 4 event days, Calved and Today
+    words = [w for _, w in marks]
+    assert "Jul 1 · 30 DIM · Clinical mastitis, Moved" in words and "Sep 12 · 103 DIM · Bred" in words
+    assert "Calved · Jun 1 · 0 DIM" in words and "Today · Oct 1 · 122 DIM" in words
+    assert ">Bred ×3</text>" in html and html.count(">Bred</text>") <= 2 and ">Mastitis</text>" in html
+    assert html.count('fill="var(--rust)"') == 1 and html.count('fill="var(--teal)" stroke="var(--surface)"') == 3
+    # Every mark sits on its dot: the same share of the drawing's width, in the order they are drawn.
+    dots = [float(x) for x in re.findall(r'<circle cx="([\d.]+)" cy="38"', html)]
+    assert len(dots) == 6 and all(abs(left - 100 * cx / 400) < 0.02 for (left, _), cx in zip(marks, dots))
+    assert 'viewBox="0 0 400 76"' in html and "style='width:100%;--vw:400'" in html
+    assert "scroll-hint" not in html and "<span><i class='health'></i>Health</span>" in html
+    assert html.startswith("<div class='strip-box'><div class='strip-head'>") and html.endswith("</div></div></div>")
+    # A cow that left: the line ends at Left, in rust, with no Today.
+    gone = cowcard.strip([("Calved", fresh, "past"), ("Left", date(2026, 9, 1), "left")], today, events[:3], fresh)
+    assert "Left · Sep 1 · 92 DIM" in [w for _, w in _marks(gone)] and ">Today<" not in gone
+    assert 'r="7" fill="var(--rust)" stroke="var(--rust)"' in gone and ">Left</text>" in gone
+    # Scroll: five or more event days crowded into under 45% of the line (the rest is the wait to dry-off and calving).
+    future = steps + [("Dry off", date(2027, 3, 1), "future"), ("Due", date(2027, 4, 30), "future")]
+    crowded = [_ev(date(2026, 6, 10 + 5 * i), "breeding" if i % 2 else "ill_unspecified", "repro" if i % 2 else "health")
+               for i in range(5)]
+    wide = cowcard.strip(future, today, crowded, fresh)
+    vw = int(re.search(r'viewBox="0 0 (\d+) 76"', wide).group(1))
+    assert 560 <= vw <= 720 and f"style='width:max(100%,{vw}px);--vw:{vw}'" in wide
+    assert "<span class='scroll-hint'>↔ Scroll</span>" in wide and "<span><i class='plan'></i>Planned</span>" in wide
+    assert all(abs(left - 100 * cx / vw) < 0.02 for (left, _), cx in
+               zip(_marks(wide), [float(x) for x in re.findall(r'<circle cx="([\d.]+)" cy="38"', wide)]))
+    four = cowcard.strip(future, today, crowded[:4], fresh)              # four days: under the threshold
+    assert 'viewBox="0 0 400 76"' in four and "scroll-hint" not in four and "width:max(" not in four
+    spread_out = cowcard.strip(steps, today, crowded, fresh)             # five days over the whole line: room enough
+    assert 'viewBox="0 0 400 76"' in spread_out and "scroll-hint" not in spread_out
+    many = cowcard.strip(steps, today, [_ev(fresh + (today - fresh) * (i + 1) // 14, "pen_move", "movement")
+                                        for i in range(12)], fresh)
+    assert "style='width:max(100%,560px);--vw:560'" in many and "scroll-hint" in many    # twelve days: 560 at least
+    for part in (html, gone, wide, many):
+        assert "<script" not in part.lower() and BS not in part
+    # The page's CSS keeps the drawing's shape and places the marks by percentage, so they hold at any card width.
+    css = cowcard.COW_CSS
+    assert ".strip-inner svg{display:block;width:100%;height:auto}" in css and ".mark-hit{top:50%;" in css
+    assert "height:76px" not in css and "top:38px" not in css
+
+
+def test_her_milk_pointer_is_placed_by_percentage():
+    from dairytools import cowcard
+    assert "style='left:50.00%'" in cowcard.spread_pointer(85, 40, 130) and "class='ptr middle'" in cowcard.spread_pointer(85, 40, 130)
+    assert "<b>Her 85 lb</b>" in cowcard.spread_pointer(85, 40, 130)
+    low, high = cowcard.spread_pointer(40, 40, 130), cowcard.spread_pointer(130, 40, 130)
+    assert "class='ptr start' style='left:2.00%'" in low and "class='ptr end' style='left:98.00%'" in high
+    assert "left:2.00%" in cowcard.spread_pointer(80, 80, 80)             # a pen where every cow gives the same
+    herd = load(SAMPLE)
+    card = cowcard.cow_card_html(herd, "3004")
+    assert "<div class='spread-ptr' aria-hidden='true'><span class='ptr " in card and "<svg class='spread-ptr'" not in card
+    assert card.count("tabindex='0' role='img'") == card.count("class='mark-hit") + card.count("class='pt-hit") > 5
+    assert "<script" not in card.lower()
+
+
+def test_cow_card_works_the_calving_date_back_when_the_export_has_no_fdat(tmp_path):
+    """The commercial herds' exports carry DIM but no FDAT: 0.3.0 drew no lactation line and listed no events."""
+    from dairytools import cowcard
+    write(tmp_path, "cows.csv", NO_LACT_COWS)
+    write(tmp_path, "events.csv", NO_LACT_EVENTS)
+    herd = load(tmp_path)
+    cow = lambda n: herd.cows_by_id[n][0]
+    # From her own events (an event's date less its DIM) where she has any; else the last day less her DIM.
+    assert cowcard.calved(herd, cow("1"), "milking") == (date(2026, 6, 3), "events")
+    assert cowcard.calved(herd, cow("7"), "milking") == (date(2026, 10, 1) - (date(2026, 1, 16) - date(2026, 1, 1)) * 3, "dim")
+    assert cowcard.calved(herd, cow("2"), "milking") == (date(2026, 10, 1), "dim")       # fresh today: DIM 0
+    assert cowcard.calved(herd, cow("3"), "dry") == (None, None)       # a dry cow's DIM stopped at dry-off
+    assert cowcard.calved(herd, cow("4"), "heifer") == (None, None)
+    one = cowcard.cow_card_html(herd, "1")
+    marks = dict((w.split(" · ")[0], w) for _, w in _marks(one))
+    assert marks["Calved"] == "Calved · Jun 3 · 0 DIM" and marks["Today"] == "Today · Oct 1 · 120 DIM"
+    assert {"Jul 3 · 30 DIM · Clinical mastitis, Moved", "Sep 21 · 110 DIM · Bred"} <= {w for _, w in _marks(one)}
+    assert one.count("<div class='ev'>") == 5 and "<summary>+1 earlier this lactation</summary>" in one
+    assert "<span class='evdim'>110 DIM</span>" in one and "<span class='evdim'>30 DIM</span>" in one
+    assert "her calving date is worked back from the days in milk on her events" in one
+    assert "The events export starts Jul 03, 2026, after she calved: her earlier events aren't in it. " in one
+    assert "Pen 5</div>" in one and "heifer" not in one                # no lactation number: said as neither
+    seven = cowcard.cow_card_html(herd, "7")
+    assert "<div class='strip-empty'>Calved Aug 17 · no events recorded since calving</div>" in seven
+    assert "her calving date is worked back from her days in milk)" in seven and "The events export starts" not in seven
+    dry, heifer = cowcard.cow_card_html(herd, "3"), cowcard.cow_card_html(herd, "4")
+    for card in (dry, heifer):
+        assert "class='strip-inner'" not in card and "class='strip-empty'" not in card
+        assert "Days in milk as DairyComp counts them (no fresh date in the export);" in card
+    assert "· heifer</div>" in heifer and "Bred</span>" in heifer
+    # Her only events are from an earlier lactation (and no LACT to tell): her DIM is the one to go by.
+    write(tmp_path, "events.csv", NO_LACT_EVENTS + "7,1,MAST,40,06/01/25,LF,,,,,\n")
+    herd = load(tmp_path)
+    assert [l["fresh_date"] for l in herd.lactations_by_animal[cow("7")["animal_id"]]] == [date(2025, 4, 22)]
+    assert cowcard.calved(herd, cow("7"), "milking") == (date(2026, 8, 17), "dim")
+    assert cowcard.calved(herd, cow("1"), "milking") == (date(2026, 6, 3), "events")
+    # With FDAT in the export nothing changes: her fresh date, and the footer says so.
+    write(tmp_path, "cows.csv", COWS)
+    write(tmp_path, "events.csv", EVENTS)
+    herd = load(tmp_path)
+    assert cowcard.calved(herd, herd.cows_by_id["8"][0], "milking") == (date(2026, 8, 20), "export")
+    assert "Days in milk counted from her fresh date;" in cowcard.cow_card_html(herd, "8")
+
+
+# --- 0.3.1: intake before the ingredient records begin --------------------------------------------------------------
+
+def test_intake_before_the_ingredient_records_is_one_warm_area():
+    from datetime import timedelta
+    from dairytools import cards
+    days = [(date(2025, 12, 1) + timedelta(days=i), 50 + i / 10) for i in range(30)]
+    share = {"ndf": .3, "starch": .25, "cp": .17, "fat": .05, "other": .23}
+    panel = lambda first, change=None: cards.pen_panels(days[0][0], days[-1][0], change, fed=days,
+                                                        shares={d: share for d, _ in days[first:]})
+    # Ingredient records from Dec 21: total DM as one warm area up to that day, a dashed seam, and words for it.
+    late = panel(20)
+    assert late.count('fill="var(--feedwash)"') == 1 and late.count('stroke="var(--feed)"') == 1
+    assert 'stroke-dasharray="2 3"' in late and ">Total DM only before Dec 21</text>" in late
+    assert late.count('<polygon points="') == 1 + 5                      # the warm area and the five layers
+    assert "<b>Dec 30</b><br>Fed 52.9 lb DM · aNDF 30%" in late and "<b>Dec 5</b><br>Fed 50.4 lb DM</span>" in late
+    # The seam near the y-axis: the words would run over the axis' numbers, so the area and the seam say it alone.
+    early = panel(4)
+    assert early.count('fill="var(--feedwash)"') == 1 and 'stroke-dasharray="2 3"' in early
+    assert "Total DM only before" not in early
+    assert ">Total DM only before Dec 9</text>" in panel(8) and "Total DM only before" not in panel(7)   # 150px from the axis
+    # A ration change within ten days of the seam has its own label there: no second one.
+    assert "Total DM only before" not in panel(20, date(2025, 12, 17)) and "Ration change, Dec 17" in panel(20, date(2025, 12, 17))
+    # Ingredient records from the first day, or none at all: no seam.
+    assert "feedwash" not in panel(0) and 'stroke-dasharray="2 3"' not in panel(0)
+    plain = cards.pen_panels(days[0][0], days[-1][0], fed=days)
+    assert plain.count('fill="var(--feedwash)"') == 1 and "Total DM only before" not in plain

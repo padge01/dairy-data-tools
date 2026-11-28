@@ -27,7 +27,14 @@ COW_CSS = """
 .curve-wrap{position:relative;padding-top:22px;margin-top:-18px}
 .curve-wrap svg{display:block}
 .violin-pad{padding:0 2%}
-.spread-ptr{display:block;margin-top:-1px}
+.spread-ptr{position:relative;height:26px;margin-top:-1px}
+.spread-ptr .ptr{position:absolute;top:2px;width:0;height:0}
+.spread-ptr .ptr i{position:absolute;left:-6px;top:0;width:12px;height:8px;background:var(--ink);
+clip-path:polygon(50% 0,100% 100%,0 100%)}
+.spread-ptr .ptr b{position:absolute;top:10px;left:0;transform:translateX(-50%);font-size:11px;font-weight:650;
+line-height:1.2;color:var(--ink);white-space:nowrap}
+.spread-ptr .ptr.start b{left:-6px;transform:none}
+.spread-ptr .ptr.end b{left:auto;right:-6px;transform:none}
 .cow{max-width:440px;margin:24px auto;background:var(--surface);border:1px solid var(--border);border-radius:18px;
 padding:18px 20px 14px}
 .nameline{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.nameline h1{margin:0;font-size:26px;font-weight:700}
@@ -47,11 +54,13 @@ font-size:12.5px;font-weight:600}.pill i{width:8px;height:8px;border-radius:50%;
 .strip-key i.health{background:var(--rust)}.strip-key i.repro{background:var(--teal)}.strip-key i.open{background:var(--amber)}
 .strip-key i.care{background:var(--blue)}.strip-key i.plan{background:var(--surface);border:1.5px solid var(--teal);box-sizing:border-box}
 .strip-key i.tick{width:2px;height:9px;border-radius:1px;background:var(--text3)}
+.strip-box{container-type:inline-size}
+@container (min-width:720px){.strip-key .scroll-hint{display:none}}
 .strip-scroll{overflow-x:auto;-webkit-overflow-scrolling:touch;padding:24px 0 2px;margin:-20px 0 0;scrollbar-width:thin}
 .strip-inner{position:relative;min-width:100%}
-.strip-inner svg{display:block;width:100%;height:76px}
+.strip-inner svg{display:block;width:100%;height:auto}
 .mark-hit,.pt-hit{position:absolute;transform:translate(-50%,-50%);cursor:pointer;outline:none;border-radius:999px;background:transparent}
-.mark-hit{top:38px;width:18px;height:26px}
+.mark-hit{top:50%;width:max(18px,calc(1800% / var(--vw,400)));height:max(26px,34%)}
 .pt-hit{width:18px;height:18px}
 .mark-hit::after,.pt-hit::after{content:"";position:absolute;left:50%;top:50%;width:14px;height:14px;border-radius:50%;
 transform:translate(-50%,-50%) scale(.7);border:2px solid var(--ink);opacity:0;transition:opacity .12s,transform .12s;pointer-events:none}
@@ -132,8 +141,11 @@ def _event_long(e: dict) -> str:
     return EVENT_WORDS.get(m) or (m or raw).replace("_", " ").capitalize() or "Event"
 
 
-def strip(steps, today: date, events=(), fresh: date | None = None, width: int = 400) -> str:
-    """Her lactation as a line from calved to today (or due), marking every event in between."""
+def strip(steps, today: date, events=(), fresh: date | None = None, width: int = 400,
+          events_from: date | None = None) -> str:
+    """Her lactation as a line from calved to today (or due), marking every event in between. events_from: the first
+    day of the events export, so a cow with no marks isn't said to have had no events when the export starts after
+    she calved."""
     if not steps:
         return ""
     # Group intermediate lactation events by date so same-day events share a single clean mark.
@@ -153,6 +165,9 @@ def strip(steps, today: date, events=(), fresh: date | None = None, width: int =
     # A bare 2-point line (only Calved -> Today) with no events or future milestones adds no signal.
     has_future = any(kind == "future" for _, _, kind in steps)
     if not by_day and not has_future and len(steps) <= 2:
+        if fresh and events_from and events_from > fresh:
+            return (f"<div class='strip-empty'>Calved {fresh:%b} {fresh.day} · none of her events are in the export, "
+                    f"which starts {events_from:%b} {events_from.day}, {events_from.year}</div>")
         if fresh:
             return f"<div class='strip-empty'>Calved {fresh:%b} {fresh.day} · no events recorded since calving</div>"
         return ""
@@ -203,16 +218,20 @@ def strip(steps, today: date, events=(), fresh: date | None = None, width: int =
                       ("care", "Care"), ("tick", "Move / note"), ("plan", "Planned")):
         if key in seen_tones:
             legend_bits.append(f"<span><i class='{key}'></i>{text}</span>")
-    if scrollable:
-        legend_bits.append("<span>↔ Scroll</span>")
-    head = (f"<div class='strip-head'><span class='cap'>This lactation</span>"
-            f"{'<span class=\"strip-key\">' + ''.join(legend_bits) + '</span>' if legend_bits else ''}</div>")
+    if scrollable:   # hidden by the page's CSS where the strip's box is wide enough to show it whole
+        legend_bits.append("<span class='scroll-hint'>↔ Scroll</span>")
+    # Built outside the f-string: a backslash inside an f-string expression is a syntax error before Python 3.12.
+    legend = "<span class='strip-key'>" + "".join(legend_bits) + "</span>" if legend_bits else ""
+    head = f"<div class='strip-head'><span class='cap'>This lactation</span>{legend}</div>"
 
     label_parts = [f"{w} {d:%b} {d.day}" for w, d, _ in steps]
     label_parts += [m["tip"] for m in marks[:6]]
-    inner_style = f"width:{svg_w}px" if scrollable else "width:100%"
-    out = [head,
-           f"<div class='strip-scroll'><div class='strip-inner' style='{inner_style}'>",
+    # The drawing keeps its shape at any width (the page's CSS gives it height:auto), so a mark placed by percentage
+    # sits on its dot in a 400px card and in a full-width one alike. A crowded strip is at least svg_w wide and scrolls
+    # sideways in a narrower card; --vw is the drawing's own width, for sizing the marks' hit areas with it.
+    inner_style = f"width:max(100%,{svg_w}px)" if scrollable else "width:100%"
+    out = ["<div class='strip-box'>", head,
+           f"<div class='strip-scroll'><div class='strip-inner' style='{inner_style};--vw:{svg_w}'>",
            f'<svg viewBox="0 0 {svg_w} 76" width="{svg_w}" height="76" role="img" aria-label="her lactation: {esc("; ".join(label_parts))}">',
            f'<line x1="{x(first):.1f}" x2="{x(now):.1f}" y1="38" y2="38" stroke="var(--ink)" stroke-width="2.5" stroke-linecap="round"/>']
     if last > now:
@@ -293,9 +312,9 @@ def strip(steps, today: date, events=(), fresh: date | None = None, width: int =
     for cx, tip in hits:
         pct = cx / svg_w * 100
         edge = " left" if pct < 22 else " right" if pct > 78 else ""
-        out.append(f"<span class='mark-hit{edge}' tabindex='0' style='left:{pct:.2f}%' aria-label='{esc(tip)}'>"
-                   f"<span class='mark-tip'>{esc(tip)}</span></span>")
-    out.append("</div></div>")
+        out.append(f"<span class='mark-hit{edge}' tabindex='0' role='img' style='left:{pct:.2f}%' "
+                   f"aria-label='{esc(tip)}'><span class='mark-tip'>{esc(tip)}</span></span>")
+    out.append("</div></div></div>")
     return "".join(out)
 
 
@@ -338,10 +357,44 @@ def milk_curve(points, dim_now, kind: str, width=400, height=132) -> str:
         yf = y(v) / height
         edge = " left" if xp < 22 else " right" if xp > 78 else ""
         tip = f"{d} DIM · {v:.0f} lb"
-        out.append(f"<span class='pt-hit{edge}' tabindex='0' style='left:{xp:.2f}%;top:calc(22px + (100% - 22px) * {yf:.4f})' "
+        out.append(f"<span class='pt-hit{edge}' tabindex='0' role='img' "
+                   f"style='left:{xp:.2f}%;top:calc(22px + (100% - 22px) * {yf:.4f})' "
                    f"aria-label='{esc(tip)}'><span class='mark-tip'>{esc(tip)}</span></span>")
     out.append("</div>")
     return "".join(out)
+
+
+def spread_pointer(value: float, lo: float, hi: float) -> str:
+    """The "Her 85 lb" arrow under the pen's violin, placed by percentage of the card's width: the violin is stretched
+    to the card (2% in from each side, .violin-pad), so the arrow sits under her milk in a 400px card and in a
+    full-width one alike. A drawing with a fixed shape would not: it stays 400 wide in the middle of a wider card."""
+    pct = min(1.0, max(0.0, (value - lo) / ((hi - lo) or 1)))
+    left = 2 + 96 * pct
+    anchor = "start" if left < 14 else "end" if left > 86 else "middle"
+    return (f"<div class='spread-ptr' aria-hidden='true'><span class='ptr {anchor}' style='left:{left:.2f}%'><i></i>"
+            f"<b>Her {value:.0f} lb</b></span></div>")
+
+
+def calved(herd: Herd, me, status: str) -> tuple[date | None, str | None]:
+    """Her calving date and where it came from: "export" (FDAT in the cow report); else "events" (worked back from the
+    days in milk on her own events: an event's date less its DIM, as the lactation table has it); else "dim" (the
+    records' last day less her days in milk, for a milking cow: a dry cow's DIM stopped at dry-off, so it can't place
+    her calving). (None, None) when there is nothing to work it from."""
+    if me.get("fresh_date"):
+        return me["fresh_date"], "export"
+    today, lact, dim = herd.as_of, me.get("lactation"), me.get("days_in_milk")
+    by_dim = status == "milking" and dim is not None and dim >= 0
+    rows = [l for l in herd.lactations_by_animal.get(me["animal_id"], ())
+            if l["fresh_date"] <= today and (lact is None or l.get("lactation") in (None, lact))]
+    if rows and (lact is None or lact >= 1):
+        implied = max(l["fresh_date"] for l in rows)
+        # Her events may all be from an earlier lactation (no lactation number to tell): then her DIM disagrees with
+        # them by most of a year, and her DIM is the one to go by.
+        if not (by_dim and abs((today - implied).days - dim) > 60):
+            return implied, "events"
+    if by_dim:
+        return today - timedelta(days=dim), "dim"
+    return None, None
 
 
 def cow_card_html(herd: Herd, cow, gestation: int = 280) -> str:
@@ -349,7 +402,8 @@ def cow_card_html(herd: Herd, cow, gestation: int = 280) -> str:
     me = herd.cow_by_animal[rec["animal_id"]]
     status = herd.status(me)
     today = herd.as_of
-    fresh, conceived = me.get("fresh_date"), me.get("conception_date")
+    fresh, fresh_from = calved(herd, me, status)
+    conceived = me.get("conception_date")
     repro = (me.get("repro_status") or "").upper()
     pregnant = repro in ("PREG", "DRY") and conceived is not None
     if status == "left":
@@ -366,7 +420,7 @@ def cow_card_html(herd: Herd, cow, gestation: int = 280) -> str:
     lact = me.get("lactation")
     parts = [f"Pen {me['pen']}" if me.get("pen") and me["pen"] != "No pen" else "",
              BREEDS.get((me.get("breed") or "").upper(), me.get("breed") or ""),
-             f"{ordinal(lact)} lact" if lact else "heifer"]
+             f"{ordinal(lact)} lact" if lact else "heifer" if status == "heifer" else ""]
     sub = " · ".join(p for p in parts if p)
 
     daily = me.get("daily_milk") or 0
@@ -385,18 +439,14 @@ def cow_card_html(herd: Herd, cow, gestation: int = 280) -> str:
     if pen_milk and me.get("test_milk"):
         lo, hi = min(pen_milk), max(pen_milk)
         med = quantile(sorted(pen_milk), 0.5)
-        pct = (me["test_milk"] - lo) / ((hi - lo) or 1)
-        xm = 8 + pct * (400 - 16)
-        anchor = "start" if xm < 56 else "end" if xm > 344 else "middle"
-        lx = max(3, xm - 5.5) if anchor == "start" else min(397, xm + 5.5) if anchor == "end" else xm
         spread = (f"<div class='cap'>Her milk against pen {esc(me['pen'])}, {herd.milk_words} (lb)</div>"
                   f"<div class='violin-pad'>{violin(pen_milk, 'pen milk', ' lb', width=400, height=40)}</div>"
-                  f"<svg class='spread-ptr' viewBox='0 0 400 26' width='100%' height='26' aria-hidden='true'>"
-                  f"<polygon points='{xm - 5.5:.1f},10 {xm + 5.5:.1f},10 {xm:.1f},2' fill='var(--ink)'/>"
-                  f"<text x='{lx:.1f}' y='23' font-size='11' font-weight='650' text-anchor='{anchor}' "
-                  f"style='fill:var(--ink)'>Her {me['test_milk']:.0f} lb</text></svg>"
+                  f"{spread_pointer(me['test_milk'], lo, hi)}"
                   f"<div class='sub'>Lowest {lo:.0f} · pen median {med:.0f} · highest {hi:.0f}</div>")
 
+    # The first day of the events export: after she calved, her earlier events aren't in it, and the card says so.
+    events_from = herd.events_from or min((e["event_date"] for e in herd.events), default=None)
+    cut_short = bool(fresh and events_from and events_from > fresh)
     steps = []
     lact_events = []
     if fresh:
@@ -440,7 +490,11 @@ def cow_card_html(herd: Herd, cow, gestation: int = 280) -> str:
                   f"({'each day' if kind == 'daily' else 'each test'})"
                   f"</div><div class='curve'>{curve}</div>" if curve else "")
 
-    events = list(reversed(rec["events_this_lactation"]))
+    # Her events since calving, newest first: the same ones the line above marks (so a calving date worked back from
+    # DIM gives a list as well as a line).
+    events = [{"date": e["event_date"].isoformat(), "days_in_milk": e.get("dim_at_event"), "event": e["dc_event"],
+               "meaning": e["std_event"], "category": e["category"]}
+              for e in reversed(lact_events)]
     def _ev_row(e: dict) -> str:
         d = date.fromisoformat(e["date"])
         words = EVENT_WORDS.get(e["meaning"]) or (e["meaning"] or e["event"] or "").replace("_", " ").capitalize()
@@ -467,11 +521,17 @@ def cow_card_html(herd: Herd, cow, gestation: int = 280) -> str:
             f"<style>{CSS}{COW_CSS}</style></head><body><div class='cow'>"
             f"<div class='nameline'><h1>Cow {esc(me['cow_id'])}</h1><span class='pill {tone}'><i></i>{esc(pill)}</span></div>"
             f"<div class='idsub'>{esc(sub)}</div><div class='figrow'><div class='big'>{big}</div>{dim_html}</div>"
-            f"<div class='rank'>{rank}</div>{spread}{curve_html}{strip(steps, today, lact_events, fresh)}<div class='ctiles'>{tiles_html}</div>"
+            f"<div class='rank'>{rank}</div>{spread}{curve_html}{strip(steps, today, lact_events, fresh, events_from=events_from)}<div class='ctiles'>{tiles_html}</div>"
             f"<div class='evs'>{''.join(rows)}</div>{more}"
             f"<div class='foot'>From DairyComp's cow and event reports. Records end {today:%b %d, %Y}. "
-            + ("Days in milk counted from her fresh date" if fresh else "Days in milk as DairyComp counts them (no fresh "
-               "date in the export)")
+            + (f"The events export starts {events_from:%b %d, %Y}, after she calved: her earlier events aren't in it. "
+               if cut_short else "")
+            + {"export": "Days in milk counted from her fresh date",
+               "events": "Days in milk as DairyComp counts them (no fresh date in the export: her calving date is "
+                         "worked back from the days in milk on her events)",
+               "dim": "Days in milk as DairyComp counts them (no fresh date in the export: her calving date is "
+                      "worked back from her days in milk)",
+               None: "Days in milk as DairyComp counts them (no fresh date in the export)"}[fresh_from]
             + ("; ECM and her place in the pen worked out here." if herd.milk_words == "last test" else
                "; her milk is her latest daily weight, her place in the pen worked out here.")
             + "</div></div></body></html>")
