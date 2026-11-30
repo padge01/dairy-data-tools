@@ -47,8 +47,11 @@ background:var(--raised)}.grid .r{font-weight:600}
 .act{display:grid;grid-template-columns:24px 1fr auto;gap:8px;align-items:start;padding:8px 0;
 border-bottom:1px solid var(--subtle);font-size:15px}.act:last-child{border:0}.box{width:16px;height:16px;
 border:1.5px solid var(--line);border-radius:4px;margin-top:3px}.act .who{font-size:13px;color:var(--text2)}
-@media (max-width:820px){.two{grid-template-columns:1fr}.pen{grid-template-columns:1fr}
+.two>*,.pen>*{min-width:0}
+@media (max-width:820px){.page{margin:8px;padding:16px}.two{grid-template-columns:1fr}.pen{grid-template-columns:1fr}
 .div,.dvr{grid-template-columns:110px 1fr 1fr 96px}}
+@media (max-width:560px){.hb,.hbr{grid-template-columns:minmax(0,115px) 1fr;column-gap:8px}.hb .l{white-space:normal}
+.hb .track{flex-wrap:wrap;row-gap:2px}.hb .val{white-space:normal}}
 @supports (grid-template-columns:subgrid){.hbr,.dvr{grid-template-columns:subgrid}}
 """
 

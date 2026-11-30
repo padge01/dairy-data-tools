@@ -904,3 +904,16 @@ def test_intake_before_the_ingredient_records_is_one_warm_area():
     assert "feedwash" not in panel(0) and 'stroke-dasharray="2 3"' not in panel(0)
     plain = cards.pen_panels(days[0][0], days[-1][0], fed=days)
     assert plain.count('fill="var(--feedwash)"') == 1 and "Total DM only before" not in plain
+
+
+# --- 0.3.2: weekly visit review fits narrow screens without horizontal overflow -------------------------------------
+
+def test_weekly_card_narrow_screen_css_prevents_grid_overflow():
+    from dairytools import weeklycard
+    herd = load(SAMPLE)
+    html = weeklycard.weekly_html(herd)
+    assert ".two>*,.pen>*{min-width:0}" in html
+    assert "@media (max-width:820px){.page{margin:8px;padding:16px}" in html
+    assert "@media (max-width:560px){.hb,.hbr{grid-template-columns:minmax(0,115px) 1fr;column-gap:8px}" in html
+    assert ".hb .track{flex-wrap:wrap;row-gap:2px}" in html
+
